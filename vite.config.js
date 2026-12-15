@@ -46,7 +46,7 @@ export default defineConfig({
     exclude: ['src/workers/authWorker.js']
   },
   server: {
-    host: '0.0.0.0', // Bind to all interfaces for Windows/WSL access
+    host: '127.0.0.1', // Local-only development server by default
     port: frontendPort,
     proxy: {
       '/api': {
