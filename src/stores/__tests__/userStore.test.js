@@ -138,33 +138,37 @@ describe('User Store', () => {
   })
 
   describe('Actions', () => {
-    describe('initializeFromStorage', () => {
-      it('should load auth data from localStorage', () => {
-        const mockUser = { id: 1, email: 'test@example.com' }
-        const mockPrefs = { theme_preference: 'dark', results_per_page: 50 }
-        
-        localStorage.setItem('access_token', 'test-access-token')
-        localStorage.setItem('refresh_token', 'test-refresh-token')
-        localStorage.setItem('user', JSON.stringify(mockUser))
-        localStorage.setItem('user_preferences', JSON.stringify(mockPrefs))
-        
-        store.initializeFromStorage()
-        
-        expect(store.accessToken).toBe('test-access-token')
-        expect(store.refreshToken).toBe('test-refresh-token')
-        expect(store.user).toEqual(mockUser)
-        expect(store.preferences).toEqual(mockPrefs)
+    describe('initializeAuth', () => {
+      it('refreshes a persisted session when only the refresh token remains', async () => {
+        const user = { id: 1, email: 'test@example.com' }
+        localStorage.setItem('userStore', JSON.stringify({ refreshToken: 'persisted-refresh' }))
+        axios.post.mockResolvedValueOnce({
+          data: { success: true, data: { access_token: 'renewed-access', user } }
+        })
+
+        await store.initializeAuth()
+
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining('/api/auth/refresh'),
+          { refresh_token: 'persisted-refresh' },
+          expect.objectContaining({ timeout: 10000 })
+        )
+        expect(store.accessToken).toBe('renewed-access')
+        expect(store.user).toEqual(user)
         expect(store.isAuthenticated).toBe(true)
+        expect(store.isLoading).toBe(false)
       })
 
-      it('should handle invalid JSON in localStorage', () => {
-        localStorage.setItem('user', 'invalid-json')
-        localStorage.setItem('user_preferences', 'invalid-json')
-        
-        // Should not throw
-        expect(() => store.initializeFromStorage()).not.toThrow()
-        
+      it('ignores corrupt persisted auth without an API request', async () => {
+        localStorage.setItem('userStore', 'invalid-json')
+
+        await store.initializeAuth()
+
+        expect(axios.post).not.toHaveBeenCalled()
+        expect(axios.get).not.toHaveBeenCalled()
         expect(store.user).toBe(null)
+        expect(store.isAuthenticated).toBe(false)
+        expect(store.isLoading).toBe(false)
         expect(store.preferences).toEqual({
           theme_preference: 'auto',
           results_per_page: 20
@@ -188,7 +192,7 @@ describe('User Store', () => {
         
         axios.post.mockResolvedValueOnce(mockResponse)
         
-        const result = await store.handleOAuthCallback('test-code', 'test-state', 'test-verifier')
+        const result = await store.handleOAuthCallback('test-code', 'test-state')
         
         expect(result).toBe(true)
         expect(store.user).toEqual(mockResponse.data.data.user)
@@ -197,19 +201,27 @@ describe('User Store', () => {
         expect(store.isAuthenticated).toBe(true)
         expect(store.preferences).toEqual({ theme_preference: 'dark' })
         
-        // Check localStorage
-        expect(localStorage.getItem('access_token')).toBe('access-123')
-        expect(localStorage.getItem('user')).toBe(JSON.stringify(mockResponse.data.data.user))
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining('/api/auth/google/callback'),
+          { code: 'test-code', state: 'test-state' }
+        )
+        expect(store.oauthState).toBe(null)
+        expect(store.isLoading).toBe(false)
       })
 
       it('should handle OAuth callback failure', async () => {
-        axios.post.mockRejectedValueOnce(new Error('Network error'))
+        axios.post.mockRejectedValueOnce({ response: { data: { error: 'sensitive provider diagnostic' } } })
+        store.oauthState = 'test-state'
         
-        const result = await store.handleOAuthCallback('test-code', 'test-state', 'test-verifier')
+        const result = await store.handleOAuthCallback('test-code', 'test-state')
         
         expect(result).toBe(false)
         expect(store.loginError).toBe('OAuth callback failed')
         expect(store.isAuthenticated).toBe(false)
+        expect(store.accessToken).toBe(null)
+        expect(store.refreshToken).toBe(null)
+        expect(store.oauthState).toBe(null)
+        expect(store.isLoading).toBe(false)
       })
     })
 
@@ -221,6 +233,7 @@ describe('User Store', () => {
         store.refreshToken = 'test-refresh'
         store.isAuthenticated = true
         
+        localStorage.setItem('userStore', JSON.stringify({ accessToken: 'test-token' }))
         axios.post.mockResolvedValueOnce({ data: { success: true } })
         
         await store.logout()
@@ -232,13 +245,12 @@ describe('User Store', () => {
         expect(store.isAuthenticated).toBe(false)
         
         // Check localStorage cleared
-        expect(localStorage.getItem('access_token')).toBe(null)
-        expect(localStorage.getItem('user')).toBe(null)
+        expect(localStorage.getItem('userStore')).toBe(null)
         
         // Check API called
         expect(axios.post).toHaveBeenCalledWith(
           expect.stringContaining('/api/auth/logout'),
-          {},
+          { refresh_token: 'test-refresh' },
           expect.objectContaining({
             headers: { Authorization: 'Bearer test-token' }
           })
@@ -249,6 +261,7 @@ describe('User Store', () => {
     describe('updateProfile', () => {
       it('should update user profile', async () => {
         store.accessToken = 'test-token'
+        store.isAuthenticated = true
         store.user = { id: 1, email: 'test@example.com' }
         
         const updates = {
@@ -282,10 +295,14 @@ describe('User Store', () => {
 
       it('should validate anonymous mode requires display name', async () => {
         store.user = { id: 1, display_name: '' }
+        store.isAuthenticated = true
+        const profileError = 'Display name is required when anonymous mode is enabled'
+        axios.put.mockRejectedValueOnce({ response: { data: { error: profileError } } })
         
         await expect(
           store.updateProfile({ anonymous_mode: true })
-        ).rejects.toThrow('Display name is required when anonymous mode is enabled')
+        ).rejects.toThrow(profileError)
+        expect(store.user).toEqual({ id: 1, display_name: '' })
       })
     })
 
@@ -297,7 +314,8 @@ describe('User Store', () => {
           data: {
             success: true,
             data: {
-              access_token: 'new-access-123'
+              access_token: 'new-access-123',
+              user: { id: 1 }
             }
           }
         }
@@ -308,7 +326,13 @@ describe('User Store', () => {
         
         expect(result).toBe(true)
         expect(store.accessToken).toBe('new-access-123')
-        expect(localStorage.getItem('access_token')).toBe('new-access-123')
+        expect(store.user).toEqual({ id: 1 })
+        expect(store.isAuthenticated).toBe(true)
+        expect(axios.post).toHaveBeenCalledWith(
+          expect.stringContaining('/api/auth/refresh'),
+          { refresh_token: 'refresh-123' },
+          expect.objectContaining({ timeout: 10000 })
+        )
       })
 
       it('should handle refresh failure and logout', async () => {
@@ -318,9 +342,7 @@ describe('User Store', () => {
         
         axios.post.mockRejectedValueOnce(new Error('Invalid refresh token'))
         
-        const result = await store.refreshAccessToken()
-        
-        expect(result).toBe(false)
+        await expect(store.refreshAccessToken()).rejects.toThrow('Invalid refresh token')
         expect(store.accessToken).toBe(null)
         expect(store.user).toBe(null)
         expect(store.isAuthenticated).toBe(false)

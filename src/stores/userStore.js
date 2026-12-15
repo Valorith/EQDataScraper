@@ -378,8 +378,8 @@ export const useUserStore = defineStore('user', {
         }
       } catch (error) {
         console.error('OAuth callback failed:', error)
-        this.loginError = error.response?.data?.error || error.message || 'Login failed'
         this.clearAuth()
+        this.loginError = 'OAuth callback failed'
         return false
       } finally {
         this.isLoading = false
