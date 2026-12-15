@@ -2,22 +2,25 @@
  * Tests for Recent Activity component in Admin Dashboard
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import AdminDashboard from '../../src/views/AdminDashboard.vue'
 
-// Mock axios first before any other imports that might use it
+// Keep the dashboard's real data loading and stub its HTTP boundary.
+const { mockApiGet } = vi.hoisted(() => ({ mockApiGet: vi.fn() }))
 vi.mock('axios', () => ({
   default: {
-    get: vi.fn()
+    get: mockApiGet,
+    create: () => ({
+      interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },
+      get: mockApiGet
+    }),
+    CancelToken: { source: () => ({ token: {}, cancel: vi.fn() }) },
+    isCancel: () => false
   }
 }))
-
-// Then import axios to get the mocked version
-import axios from 'axios'
-const mockApiGet = axios.get
 
 // Mock router
 const mockRouter = {
@@ -41,9 +44,15 @@ const mockUserStore = {
   isAdmin: true
 }
 
-vi.mock('../stores/userStore', () => ({
+vi.mock('../../src/stores/userStore', () => ({
   useUserStore: () => mockUserStore
 }))
+
+async function settleDashboard() {
+  await vi.advanceTimersByTimeAsync(1000)
+  await flushPromises()
+  await nextTick()
+}
 
 describe('Recent Activity Component', () => {
   let wrapper
@@ -52,6 +61,7 @@ describe('Recent Activity Component', () => {
   beforeEach(() => {
     pinia = createPinia()
     setActivePinia(pinia)
+    vi.useFakeTimers()
     vi.clearAllMocks()
     
     // Default API responses
@@ -91,6 +101,7 @@ describe('Recent Activity Component', () => {
       wrapper.unmount()
     }
     vi.clearAllTimers()
+    vi.useRealTimers()
   })
 
   describe('Recent Activity Display', () => {
@@ -101,8 +112,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const recentActivitySection = wrapper.find('.recent-activity')
       expect(recentActivitySection.exists()).toBe(true)
@@ -118,8 +128,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const noActivity = wrapper.find('.no-activity')
       expect(noActivity.exists()).toBe(true)
@@ -172,11 +181,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
-      // Wait for API calls to complete
-      await new Promise(resolve => setTimeout(resolve, 100))
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const activityItems = wrapper.findAll('.activity-item')
       expect(activityItems.length).toBe(2)
@@ -223,10 +228,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const activityItem = wrapper.find('.activity-item')
       expect(activityItem.exists()).toBe(true)
@@ -248,14 +250,17 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       // Check that activities endpoint was called
       const activitiesCalls = mockApiGet.mock.calls.filter(call => 
         call[0] && call[0].includes('/api/admin/activities')
       )
       expect(activitiesCalls.length).toBeGreaterThan(0)
+      expect(activitiesCalls[0][1]).toEqual(expect.objectContaining({
+        headers: { Authorization: 'Bearer test-admin-token' },
+        params: { limit: 10 }
+      }))
     })
 
     it('should handle API errors gracefully', async () => {
@@ -274,11 +279,11 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
+      expect(mockApiGet).toHaveBeenCalledWith(
+        expect.stringContaining('/api/admin/activities'), expect.any(Object)
+      )
       // Should still show empty state on API error
       const noActivity = wrapper.find('.no-activity')
       expect(noActivity.exists()).toBe(true)
@@ -287,24 +292,22 @@ describe('Recent Activity Component', () => {
     })
 
     it('should refresh activities periodically', async () => {
-      vi.useFakeTimers()
-
       wrapper = mount(AdminDashboard, {
         global: {
           plugins: [pinia]
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const initialCallCount = mockApiGet.mock.calls.filter(call => 
         call[0].includes('/api/admin/activities')
       ).length
 
       // Fast forward 60 seconds (activity refresh interval)
-      vi.advanceTimersByTime(60000)
-      await wrapper.vm.$nextTick()
+      await vi.advanceTimersByTimeAsync(60000)
+      await flushPromises()
+      await nextTick()
 
       const afterCallCount = mockApiGet.mock.calls.filter(call => 
         call[0].includes('/api/admin/activities')
@@ -312,7 +315,6 @@ describe('Recent Activity Component', () => {
 
       expect(afterCallCount).toBeGreaterThan(initialCallCount)
 
-      vi.useRealTimers()
     })
   })
 
@@ -347,10 +349,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const timeElement = wrapper.find('.activity-time')
       expect(timeElement.exists()).toBe(true)
@@ -385,10 +384,7 @@ describe('Recent Activity Component', () => {
         }
       })
 
-      await nextTick()
-      await wrapper.vm.$nextTick()
-      await new Promise(resolve => setTimeout(resolve, 100))
-      await wrapper.vm.$nextTick()
+      await settleDashboard()
 
       const activityItems = wrapper.findAll('.activity-item')
       expect(activityItems.length).toBe(3)
@@ -426,10 +422,7 @@ describe('Recent Activity Component', () => {
           }
         })
 
-        await nextTick()
-        await wrapper.vm.$nextTick()
-        await new Promise(resolve => setTimeout(resolve, 100))
-        await wrapper.vm.$nextTick()
+        await settleDashboard()
 
         // Should handle all formats without crashing
         expect(wrapper.find('.recent-activity').exists()).toBe(true)
